@@ -1,0 +1,29 @@
+{
+  "title_keywords": [
+    "纪念币",
+    "纪念钞",
+    "贺岁币",
+    "贺岁钞"
+  ],
+  "action_keywords": [
+    "预约",
+    "兑换"
+  ],
+  "exclude_keywords": [
+    "兑换进度",
+    "进度情况",
+    "进度表"
+  ],
+  "sources": [
+    {
+      "name": "中国建设银行辽宁省分行",
+      "url": "https://www2.ccb.com/chn/ln/index.shtml",
+      "legacy_tls": true
+    },
+    {
+      "name": "中国建设银行大连市分行",
+      "url": "https://www2.ccb.com/chn/dl/index.shtml",
+      "legacy_tls": true
+    }
+  ]
+}
