@@ -5,6 +5,7 @@ import os
 import re
 import ssl
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
@@ -22,6 +23,8 @@ USER_AGENT = (
 )
 STATE_VERSION = 2
 SOURCE_CHECK_HOUR = 8
+REMIND_LEAD_MINUTES = 20
+REMIND_WAIT_SECONDS = 5 * 3600 + 1200
 APPOINTMENT_RE = re.compile(
     r"(?P<prefix>(?:线上)?预约(?:兑换)?(?:期|期限|时间)[^。；\n]{0,100}?)"
     r"(?P<year>20\d{2})年(?P<month>\d{1,2})月(?P<day>\d{1,2})日\s*"
@@ -296,27 +299,65 @@ def notify_item(source_name, title, url, summary, updated):
     push_bark(heading, "\n\n".join(parts), url)
 
 
-def send_due_reminders(state, now=None):
+def wait_until(target, clock=None, sleep=time.sleep):
+    clock = clock or (lambda: datetime.now(CHINA_TZ))
+    announced = False
+    while True:
+        remaining = (target - clock()).total_seconds()
+        if remaining <= 0:
+            return
+        if not announced:
+            print(
+                f"  本次任务将等待 {int(remaining // 60)} 分钟，"
+                f"在 {target:%m-%d %H:%M} 发送预约前提醒",
+                flush=True,
+            )
+            announced = True
+        sleep(min(remaining, 60))
+
+
+def send_due_reminders(state, now=None, wait=True, sleep=time.sleep, clock=None):
     now = now or datetime.now(CHINA_TZ)
+    clock = clock or (lambda: datetime.now(CHINA_TZ))
+    deadline = now + timedelta(seconds=REMIND_WAIT_SECONDS if wait else 0)
+
+    pending = []
     for url, item in state.get("items", {}).items():
         for appointment in item.get("appointments", []):
             if appointment.get("reminded_at"):
                 continue
-            start = datetime.fromisoformat(appointment["start"]).astimezone(CHINA_TZ)
-            if not start - timedelta(minutes=10) <= now < start:
+            try:
+                start = datetime.fromisoformat(appointment["start"]).astimezone(CHINA_TZ)
+            except ValueError:
                 continue
-            label = appointment.get("label") or item["title"]
-            start_text = start.strftime("%Y年%m月%d日 %H:%M")
-            minutes_left = max(0, int((start - now).total_seconds() // 60))
-            push_bark(
-                "预约即将开始（前10分钟提醒）",
-                f"{label}\n来源：{item['source']}\n预约开始：{start_text}\n"
-                f"距离预约开始约 {minutes_left} 分钟，请提前准备好证件和预约入口。\n公告链接：{url}",
-                url,
+            if start <= now:
+                continue
+            pending.append(
+                (start - timedelta(minutes=REMIND_LEAD_MINUTES), start, url, item, appointment)
             )
-            appointment["reminded_at"] = now.isoformat(timespec="seconds")
-            save_state(state)
-            print(f"  已发送预约前提醒：{label}（{start_text}）")
+    pending.sort(key=lambda entry: entry[0])
+
+    for reminder_time, start, url, item, appointment in pending:
+        if reminder_time > deadline:
+            print(
+                f"  预约 {start:%m-%d %H:%M} 距离还远，本次只登记，由后续任务负责提醒",
+                flush=True,
+            )
+            break
+        if reminder_time > clock():
+            wait_until(reminder_time, clock, sleep)
+        label = appointment.get("label") or item["title"]
+        start_text = start.strftime("%Y年%m月%d日 %H:%M")
+        minutes_left = max(0, int((start - clock()).total_seconds() // 60))
+        push_bark(
+            f"预约即将开始（前{REMIND_LEAD_MINUTES}分钟提醒）",
+            f"{label}\n来源：{item['source']}\n预约开始：{start_text}\n"
+            f"距离预约开始约 {minutes_left} 分钟，请提前准备好证件和预约入口。\n公告链接：{url}",
+            url,
+        )
+        appointment["reminded_at"] = clock().isoformat(timespec="seconds")
+        save_state(state)
+        print(f"  已发送预约前提醒：{label}（{start_text}）", flush=True)
 
 
 def run_monitor(config, dry_run=False):
@@ -421,7 +462,7 @@ def run_monitor(config, dry_run=False):
             "辽宁省纪念币预约监控已启动",
             f"已连接 {successful_sources} 个建行官方入口，记录 {len(items)} 条现有公告。"
             "首次运行不推送历史公告，之后只提醒新增或更新的预约、兑换公告；"
-            "识别到预约时间后，会在开始前10分钟再次提醒。",
+            "识别到预约时间后，会在开始前20分钟再次提醒。",
             config["sources"][0]["url"],
             level="active",
         )
@@ -450,7 +491,7 @@ def run_scheduled(config, now=None):
         run_monitor(config)
         return
     send_due_reminders(state, now)
-    print("今日公告检测已完成，本次仅检查预约前10分钟提醒")
+    print("今日公告检测已完成，本次仅检查预约前20分钟提醒")
 
 
 def main():
